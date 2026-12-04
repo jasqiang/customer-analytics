@@ -27,40 +27,35 @@ uploaded_file = st.sidebar.file_uploader(
     help="Must match the Electronic Sales schema (Customer ID, Purchase Date, Total Price, etc.)."
 )
 
-# --- CACHED DATA & PIPELINE WRAPPERS ---
-@st.cache_data
-def load_raw_data(uploaded_file):
-    if uploaded_file is not None:
-        return pd.read_csv(uploaded_file)
+@st.cache_data(show_spinner="Loading data...")
+def load_raw_data(file_bytes: bytes | None) -> pd.DataFrame:
+    if file_bytes is not None:
+        from io import BytesIO
+        return pd.read_csv(BytesIO(file_bytes))
     return pd.read_csv("Electronic_sales_Sep2023-Sep2024.csv")
 
-@st.cache_data
+@st.cache_data(show_spinner="Processing data...")
 def get_processed_data(raw_df: pd.DataFrame):
-    customer_df, metrics = run_customer_pipeline(raw_df)
-    customer_df.to_csv("customer_analytics_processed.csv", index=False)
-    return customer_df, metrics
+    return run_customer_pipeline(raw_df)
 
-# Load uploaded file or fallback to default dataset
-raw_df = load_raw_data(uploaded_file)
+# Load uploaded bytes or fallback to default dataset
 if uploaded_file is not None:
+    raw_df = load_raw_data(uploaded_file.getvalue())
     st.sidebar.success(f"Loaded `{uploaded_file.name}` ({len(raw_df):,} rows)")
 else:
+    raw_df = load_raw_data(None)
     st.sidebar.info("Using default dataset.")
 
-# Run Cached Pipeline
+# Run cached pipeline and assign directly to `df`
 try:
-    customer_df, metrics = get_processed_data(raw_df)
+    df, metrics = get_processed_data(raw_df)
 
     st.sidebar.download_button(
         label="Download Processed CSV",
-        data=customer_df.to_csv(index=False).encode("utf-8"),
+        data=df.to_csv(index=False).encode("utf-8"),
         file_name="customer_analytics_processed.csv",
         mime="text/csv"
     )
-
-    # Use the processed DataFrame directly for the rest of the dashboard
-    df = customer_df
-
 except ValueError as e:
     st.error(f"Schema Error: {e}")
     st.stop()
@@ -69,15 +64,15 @@ except Exception as e:
     st.stop()
 
 # 1. Load Precomputed Data
-@st.cache_data
-def load_data():
-    return pd.read_csv("customer_analytics_processed.csv")
-
-df = load_data()
+# @st.cache_data(show_spinner="Loading data...")
+# def load_data():
+#     return pd.read_csv("customer_analytics_processed.csv")
+#
+# df = load_data()
 
 from sklearn.ensemble import RandomForestClassifier
 
-@st.cache_resource
+@st.cache_resource(show_spinner=False)
 def get_what_if_model(data: pd.DataFrame):
     base_cols = ["Frequency", "Monetary", "Avg_Rating", "Age", "Loyalty_Member", "Cancellation_Rate"]
     available = [c for c in base_cols if c in data.columns]
@@ -121,7 +116,7 @@ with left_col:
         hover_data=["Customer ID", "Monetary", "Frequency", "Churn_Risk_Score"],
         title="2D Projection of Customer Personas"
     )
-    st.plotly_chart(fig_pca, use_container_width=True)
+    st.plotly_chart(fig_pca, width='stretch')
 
 with right_col:
     st.subheader("Churn Risk vs. Monetary Spend")
@@ -133,7 +128,7 @@ with right_col:
         hover_data=["Customer ID"],
         title="Spending vs. Predicted Churn Probability"
     )
-    st.plotly_chart(fig_churn, use_container_width=True)
+    st.plotly_chart(fig_churn, width='stretch')
 
 st.divider()
 st.subheader("Revenue-at-Risk Prioritization Matrix & Outreach Capacity")
@@ -165,7 +160,7 @@ fig_quad = px.scatter(
 )
 fig_quad.add_vline(x=spend_cutoff, line_dash="dash", line_color="gray")
 fig_quad.add_hline(y=risk_cutoff, line_dash="dash", line_color="gray")
-st.plotly_chart(fig_quad, use_container_width=True)
+st.plotly_chart(fig_quad, width='stretch')
 
 @st.fragment
 def render_outreach_capacity(matrix_df: pd.DataFrame):
@@ -193,7 +188,7 @@ def render_outreach_capacity(matrix_df: pd.DataFrame):
         priority_list[
             ["Customer ID", "Segment", "Quadrant", "Monetary", "Frequency", "Avg_Rating", "Churn_Risk_Score"]
         ].round({"Monetary": 2, "Avg_Rating": 2, "Churn_Risk_Score": 3}),
-        use_container_width=True
+        width='stretch'
     )
 
 render_outreach_capacity(matrix_df)
@@ -235,7 +230,7 @@ fig_exp = px.bar(
     hover_data=["Customer Value", "Dataset Avg"],
     title=f"Customer {selected_cust} Profile Deviation vs. Average Customer (%)"
 )
-st.plotly_chart(fig_exp, use_container_width=True)
+st.plotly_chart(fig_exp, width='stretch')
 
 @st.fragment
 def render_what_if_simulator(cust_data: pd.Series, sim_model, sim_cols: list):
