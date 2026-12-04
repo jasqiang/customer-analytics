@@ -6,10 +6,67 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 import numpy as np
+import seaborn as sns
+import matplotlib.pyplot as plt
+from pipeline import run_customer_pipeline
+
+REQUIRED_COLUMNS = [
+    "Customer ID", "Age", "Loyalty Member", "Product Type",
+    "Rating", "Order Status", "Total Price", "Purchase Date", "Add-on Total"
+]
 
 # Page Configuration
 st.set_page_config(page_title="E-Commerce Analytics Dashboard", layout="wide")
 st.title("Customer Segmentation & Churn Risk Analytics")
+
+# --- UPLOAD & RE-RUN SECTION ---
+st.sidebar.header("Data Management")
+uploaded_file = st.sidebar.file_uploader(
+    "Upload New Sales Data (CSV)",
+    type=["csv"],
+    help="Must match the Electronic Sales schema (Customer ID, Purchase Date, Total Price, etc.)."
+)
+
+# --- CACHED DATA & PIPELINE WRAPPERS ---
+@st.cache_data
+def load_raw_data(uploaded_file):
+    if uploaded_file is not None:
+        return pd.read_csv(uploaded_file)
+    return pd.read_csv("Electronic_sales_Sep2023-Sep2024.csv")
+
+@st.cache_data
+def get_processed_data(raw_df: pd.DataFrame):
+    customer_df, metrics = run_customer_pipeline(raw_df)
+    customer_df.to_csv("customer_analytics_processed.csv", index=False)
+    return customer_df, metrics
+
+# Load uploaded file or fallback to default dataset
+raw_df = load_raw_data(uploaded_file)
+if uploaded_file is not None:
+    st.sidebar.success(f"Loaded `{uploaded_file.name}` ({len(raw_df):,} rows)")
+else:
+    st.sidebar.info("Using default dataset.")
+
+# Run Cached Pipeline
+try:
+    customer_df, metrics = get_processed_data(raw_df)
+
+    st.sidebar.download_button(
+        label="Download Processed CSV",
+        data=customer_df.to_csv(index=False).encode("utf-8"),
+        file_name="customer_analytics_processed.csv",
+        mime="text/csv"
+    )
+
+    # Use the processed DataFrame directly for the rest of the dashboard
+    df = customer_df
+
+except ValueError as e:
+    st.error(f"Schema Error: {e}")
+    st.stop()
+except Exception as e:
+    st.error(f"An error occurred while processing the file: {e}")
+    st.stop()
 
 # 1. Load Precomputed Data
 @st.cache_data
@@ -110,22 +167,36 @@ fig_quad.add_vline(x=spend_cutoff, line_dash="dash", line_color="gray")
 fig_quad.add_hline(y=risk_cutoff, line_dash="dash", line_color="gray")
 st.plotly_chart(fig_quad, use_container_width=True)
 
-max_n = max(10, min(500, len(matrix_df)))
-top_n = st.slider("Outreach Capacity (Top-N Highest Churn Risk Customers):", min_value=10, max_value=max_n, value=min(50, max_n), step=10)
+@st.fragment
+def render_outreach_capacity(matrix_df: pd.DataFrame):
+    max_n = max(10, min(500, len(matrix_df)))
+    top_n = st.slider(
+        "Outreach Capacity (Top-N Highest Churn Risk Customers):",
+        min_value=10,
+        max_value=max_n,
+        value=min(50, max_n),
+        step=10
+    )
 
-priority_list = matrix_df.sort_values(by=["Churn_Risk_Score", "Monetary"], ascending=[False, False]).head(top_n)
-protected_revenue = priority_list["Monetary"].sum()
-avg_top_risk = priority_list["Churn_Risk_Score"].mean()
+    priority_list = matrix_df.sort_values(
+        by=["Churn_Risk_Score", "Monetary"], ascending=[False, False]
+    ).head(top_n)
+    protected_revenue = priority_list["Monetary"].sum()
+    avg_top_risk = priority_list["Churn_Risk_Score"].mean()
 
-m1, m2, m3 = st.columns(3)
-m1.metric("Target Outreach List Size", f"{len(priority_list):,} customers")
-m2.metric("Gross Spend in Top-N List", f"${protected_revenue:,.2f}")
-m3.metric("Avg Churn Risk (Top-N)", f"{avg_top_risk:.1%}")
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Target Outreach List Size", f"{len(priority_list):,} customers")
+    m2.metric("Gross Spend in Top-N List", f"${protected_revenue:,.2f}")
+    m3.metric("Avg Churn Risk (Top-N)", f"{avg_top_risk:.1%}")
 
-st.dataframe(
-    priority_list[["Customer ID", "Segment", "Quadrant", "Monetary", "Frequency", "Avg_Rating", "Churn_Risk_Score"]].round({"Monetary": 2, "Avg_Rating": 2, "Churn_Risk_Score": 3}),
-    use_container_width=True
-)
+    st.dataframe(
+        priority_list[
+            ["Customer ID", "Segment", "Quadrant", "Monetary", "Frequency", "Avg_Rating", "Churn_Risk_Score"]
+        ].round({"Monetary": 2, "Avg_Rating": 2, "Churn_Risk_Score": 3}),
+        use_container_width=True
+    )
+
+render_outreach_capacity(matrix_df)
 
 st.divider()
 
@@ -166,40 +237,44 @@ fig_exp = px.bar(
 )
 st.plotly_chart(fig_exp, use_container_width=True)
 
-st.markdown("#### 'What-If' Retention Lever Simulator")
-sim_c1, sim_c2, sim_c3 = st.columns(3)
-sim_loyalty = sim_c1.selectbox(
-    "Simulated Loyalty Member Status",
-    options=[0, 1],
-    index=int(cust_data["Loyalty_Member"]) if "Loyalty_Member" in cust_data else 0,
-    format_func=lambda x: "Yes (1)" if x == 1 else "No (0)"
-)
-sim_rating = sim_c2.slider(
-    "Simulated Avg Rating",
-    min_value=1.0,
-    max_value=5.0,
-    value=float(cust_data["Avg_Rating"]) if "Avg_Rating" in cust_data else 3.0,
-    step=0.5
-)
-sim_cancel = sim_c3.slider(
-    "Simulated Cancellation Rate",
-    min_value=0.0,
-    max_value=1.0,
-    value=float(cust_data["Cancellation_Rate"]) if "Cancellation_Rate" in cust_data else 0.0,
-    step=0.05
-)
+@st.fragment
+def render_what_if_simulator(cust_data: pd.Series, sim_model, sim_cols: list):
+    st.markdown("#### Retention Lever Simulator")
+    sim_c1, sim_c2, sim_c3 = st.columns(3)
+    sim_loyalty = sim_c1.selectbox(
+        "Simulated Loyalty Member Status",
+        options=[0, 1],
+        index=int(cust_data["Loyalty_Member"]) if "Loyalty_Member" in cust_data else 0,
+        format_func=lambda x: "Yes (1)" if x == 1 else "No (0)"
+    )
+    sim_rating = sim_c2.slider(
+        "Simulated Avg Rating",
+        min_value=1.0,
+        max_value=5.0,
+        value=float(cust_data["Avg_Rating"]) if "Avg_Rating" in cust_data else 3.0,
+        step=0.5
+    )
+    sim_cancel = sim_c3.slider(
+        "Simulated Cancellation Rate",
+        min_value=0.0,
+        max_value=1.0,
+        value=float(cust_data["Cancellation_Rate"]) if "Cancellation_Rate" in cust_data else 0.0,
+        step=0.05
+    )
 
-sim_row = pd.DataFrame([cust_data[sim_cols].to_dict()])
-if "Loyalty_Member" in sim_row.columns:
-    sim_row["Loyalty_Member"] = sim_loyalty
-if "Avg_Rating" in sim_row.columns:
-    sim_row["Avg_Rating"] = sim_rating
-if "Cancellation_Rate" in sim_row.columns:
-    sim_row["Cancellation_Rate"] = sim_cancel
+    sim_row = pd.DataFrame([cust_data[sim_cols].to_dict()])
+    if "Loyalty_Member" in sim_row.columns:
+        sim_row["Loyalty_Member"] = sim_loyalty
+    if "Avg_Rating" in sim_row.columns:
+        sim_row["Avg_Rating"] = sim_rating
+    if "Cancellation_Rate" in sim_row.columns:
+        sim_row["Cancellation_Rate"] = sim_cancel
 
-new_prob = float(sim_model.predict_proba(sim_row.fillna(0))[0, 1])
-delta_prob = new_prob - float(cust_data["Churn_Risk_Score"])
+    new_prob = float(sim_model.predict_proba(sim_row.fillna(0))[0, 1])
+    delta_prob = new_prob - float(cust_data["Churn_Risk_Score"])
 
-s_col1, s_col2 = st.columns(2)
-s_col1.metric("Baseline Churn Risk", f"{cust_data['Churn_Risk_Score']:.1%}")
-s_col2.metric("Simulated Churn Risk", f"{new_prob:.1%}", delta=f"{delta_prob:+.1%}", delta_color="inverse")
+    s_col1, s_col2 = st.columns(2)
+    s_col1.metric("Baseline Churn Risk", f"{cust_data['Churn_Risk_Score']:.1%}")
+    s_col2.metric("Simulated Churn Risk", f"{new_prob:.1%}", delta=f"{delta_prob:+.1%}", delta_color="inverse")
+
+render_what_if_simulator(cust_data, sim_model, sim_cols)
